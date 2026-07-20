@@ -1,6 +1,7 @@
 import asyncio
 import logging
-import sys
+import os
+from aiohttp import web
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
@@ -10,37 +11,52 @@ import config
 import database as db
 from handlers import start, characters, battle, dice
 
-# Настройка логирования
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(name)s - %(message)s"
 )
 
+# Веб-сервер для прохождения Health-Check на бесплатных хостингах (Render Web Service)
+async def handle_health_check(request):
+    return web.Response(text="⚔️ RPG Fight Bot is active and running!")
+
+async def start_health_server():
+    port = int(os.getenv("PORT", 8080))
+    app = web.Application()
+    app.router.add_get("/", handle_health_check)
+    app.router.add_get("/health", handle_handle_health_check)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    logging.info(f"🌐 Health-Check сервер запущен на порту {port}")
+
+async def handle_handle_health_check(request):
+    return web.Response(text="OK")
+
 async def main():
     if not config.BOT_TOKEN or config.BOT_TOKEN == "YOUR_TELEGRAM_BOT_TOKEN_HERE":
-        logging.error("❌ ОШИБКА: Не указан BOT_TOKEN! Пожалуйста, добавьте токен вашего бота в файл .env")
-        print("\n=======================================================")
-        print("❌ ОШИБКА: BOT_TOKEN не заполнен в файле .env")
-        print("Получите токен у @BotFather в Telegram и вставьте в .env")
-        print("=======================================================\n")
+        logging.error("❌ ОШИБКА: Не указан BOT_TOKEN!")
         return
 
-    # Инициализация базы данных
     await db.init_db()
 
-    # Настройка сессии и прокси (для обхода блокировок в РФ)
+    # Запуск веб-сервера для бесплатного тарифа Render Web Service
+    try:
+        await start_health_server()
+    except Exception as e:
+        logging.warning(f"Не удалось запустить health-check сервер: {e}")
+
     session = None
     if config.PROXY_URL:
         logging.info(f"🌐 Использование прокси для Telegram API: {config.PROXY_URL}")
         session = AiohttpSession(proxy=config.PROXY_URL)
 
-    # Кастомный API сервер (если используется зеркало/реверс-прокси)
     bot_kwargs = {"token": config.BOT_TOKEN}
     if session:
         bot_kwargs["session"] = session
 
     if config.TELEGRAM_API_SERVER and config.TELEGRAM_API_SERVER != "https://api.telegram.org":
-        logging.info(f"🔗 Использование альтернативного Telegram API сервера: {config.TELEGRAM_API_SERVER}")
         api_server = TelegramAPIServer.from_base(config.TELEGRAM_API_SERVER)
         if session:
             session.api = api_server
@@ -50,7 +66,6 @@ async def main():
     bot = Bot(**bot_kwargs)
     dp = Dispatcher()
 
-    # Регистрация роутеров
     dp.include_router(start.router)
     dp.include_router(characters.router)
     dp.include_router(battle.router)
@@ -58,21 +73,11 @@ async def main():
 
     try:
         logging.info("🚀 Бот запускается...")
-        # Проверка подключения
         me = await bot.get_me()
-        logging.info(f"✅ Успешное подключение! Имя бота: @{me.username}")
+        logging.info(f"✅ Подключено к Telegram! Бот: @{me.username}")
         await dp.start_polling(bot)
     except Exception as e:
-        logging.error(f"❌ Ошибка при запуске бота: {e}")
-        if "Cannot connect" in str(e) or "Timeout" in str(e) or "ClientConnectorError" in str(e):
-            print("\n=======================================================")
-            print("❌ НЕ УДАЛОСЬ ПОДКЛЮЧИТЬСЯ К TELEGRAM API!")
-            print("Возможные причины:")
-            print("1. Заблокирован доступ к api.telegram.org у вашего провайдера.")
-            print("   -> Решение: Включите VPN на ПК или укажите PROXY_URL в файле .env")
-            print("   -> Пример для .env: PROXY_URL=socks5://127.0.0.1:9050")
-            print("2. Указан неверный BOT_TOKEN.")
-            print("=======================================================\n")
+        logging.error(f"❌ Ошибка подключения: {e}")
     finally:
         await bot.session.close()
 
